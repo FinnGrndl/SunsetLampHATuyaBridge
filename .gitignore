@@ -7,3 +7,5 @@ dist/
 build/
 secrets.yaml
 .env
+AGENTS.md
+CLAUDE.md
