@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import colorsys
+import dataclasses
 import hashlib
 import json
 import logging
@@ -14,12 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from .mgmt import LegacyAdvertiser
+from .profiles import DEFAULT_PROFILE, get_profile
 from .protocol import (
     PROTOCOL_NAME,
     P2Frame,
     build_p2_frame,
     decode_datapoints,
     derive_beacon_key,
+    dp_bool,
     dp_colour,
     dp_on_off,
     expected_on_air_advertisement,
@@ -29,6 +32,8 @@ from .protocol import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_DP_TYPE_NAMES = {0: "raw", 1: "bool", 2: "value", 3: "string", 4: "enum", 5: "bitmap"}
 
 
 class BridgeError(RuntimeError):
@@ -78,6 +83,7 @@ class BridgeConfig:
     state_path: Path
     provisioning_path: Path
     confirmation_source: str | None = None
+    device_profile: str = DEFAULT_PROFILE
 
     @classmethod
     def from_options(cls, options: dict[str, Any], data_dir: Path = Path("/data")) -> BridgeConfig:
@@ -92,6 +98,9 @@ class BridgeConfig:
             for part in parts
         ):
             raise ValueError("target_mac must be a six-byte Bluetooth address")
+
+        device_profile = str(options.get("device_profile") or DEFAULT_PROFILE)
+        get_profile(device_profile)
 
         off_packet = _packet_option(options, "key_derivation_off_packet")
         on_packet = _packet_option(options, "key_derivation_on_packet")
@@ -142,6 +151,7 @@ class BridgeConfig:
             state_path=data_dir / "state.json",
             provisioning_path=data_dir / "provisioning.json",
             confirmation_source=confirmation_source,
+            device_profile=device_profile,
         )
 
 
@@ -165,8 +175,9 @@ class TuyaBeaconBridge:
         self._beacon_key = config.beacon_key
         self._target_node_id = config.target_node_id
         self._confirmation_source = config.confirmation_source
-        self._provisioning_candidates: dict[tuple[bytes, int], set[bool]] = {}
+        self._provisioning_candidates: dict[tuple[int | None, bytes, int], set[bool]] = {}
         self._provisioning_observed: set[bool] = set()
+        self._power_dp: int | None = None
         if self._beacon_key is None:
             self._load_provisioning()
         self._state = self._load_state()
@@ -189,6 +200,14 @@ class TuyaBeaconBridge:
         except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError) as err:
             _LOGGER.warning("Ignoring invalid persisted provisioning: %s", err)
             return
+        power_dp = data.get("power_dp")
+        if (
+            self.config.device_profile != DEFAULT_PROFILE
+            and isinstance(power_dp, int)
+            and not isinstance(power_dp, bool)
+            and 1 <= power_dp <= 255
+        ):
+            self._power_dp = power_dp
         self._beacon_key = key
         self._target_node_id = target
         self._confirmation_source = "automatic_off_on_training"
@@ -202,6 +221,8 @@ class TuyaBeaconBridge:
             "beacon_key": self._beacon_key.hex() if self._beacon_key else "",
             "target_node_id": f"{self._target_node_id:04X}",
         }
+        if self._power_dp is not None:
+            data["power_dp"] = self._power_dp
         temporary.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         os.chmod(temporary, 0o600)
         temporary.replace(self.config.provisioning_path)
@@ -268,34 +289,65 @@ class TuyaBeaconBridge:
         if len(packet) != 26 or packet[0] != 0x0B or packet[7] != 0x05:
             return
         target_node_id = int.from_bytes(packet[3:5], "big")
-        for state in (False, True):
-            try:
-                beacon_key = derive_beacon_key(packet, self.config.local_key, dp_on_off(state))
-            except ValueError:
-                continue
-            identity = (beacon_key, target_node_id)
-            with self._lock:
-                observed = self._provisioning_candidates.setdefault(identity, set())
-                first_observation = state not in observed
-                observed.add(state)
-                self._provisioning_observed.add(state)
-                if first_observation:
+        # The lamp profile knows its power datapoint (DP 1). Other profiles try
+        # every boolean datapoint id; derive_beacon_key validates both CRCs.
+        if self.config.device_profile == DEFAULT_PROFILE:
+            dp_ids: tuple[int | None, ...] = (None,)
+        else:
+            dp_ids = tuple(range(1, 256))
+        for dp_id in dp_ids:
+            for state in (False, True):
+                known = dp_on_off(state) if dp_id is None else dp_bool(dp_id, state)
+                try:
+                    beacon_key = derive_beacon_key(packet, self.config.local_key, known)
+                except ValueError:
+                    continue
+                self._record_provisioning_match(dp_id, state, beacon_key, target_node_id)
+
+    def _record_provisioning_match(
+        self, dp_id: int | None, state: bool, beacon_key: bytes, target_node_id: int
+    ) -> None:
+        identity = (dp_id, beacon_key, target_node_id)
+        with self._lock:
+            if self._beacon_key is not None:
+                return
+            observed = self._provisioning_candidates.setdefault(identity, set())
+            first_observation = state not in observed
+            observed.add(state)
+            self._provisioning_observed.add(state)
+            if first_observation:
+                if dp_id is None:
                     _LOGGER.info(
                         "Provisioning observed authenticated %s command; now send %s in Smart Life",
                         "ON" if state else "OFF",
                         "OFF" if state else "ON",
                     )
-                if observed != {False, True}:
-                    return
-                self._beacon_key = beacon_key
-                self._target_node_id = target_node_id
-                self._confirmation_source = "automatic_off_on_training"
-                self._save_provisioning_locked()
+                else:
+                    _LOGGER.info(
+                        "Provisioning observed %s on DP %d, now send %s",
+                        "ON" if state else "OFF",
+                        dp_id,
+                        "OFF" if state else "ON",
+                    )
+            if observed != {False, True}:
+                return
+            self._beacon_key = beacon_key
+            self._target_node_id = target_node_id
+            self._power_dp = dp_id
+            self._confirmation_source = "automatic_off_on_training"
+            self._save_provisioning_locked()
+        if dp_id is None:
             _LOGGER.info(
                 "Provisioning complete for target node 0x%04X; no key material was logged",
                 target_node_id,
             )
-            return
+        else:
+            _LOGGER.info(
+                "Provisioning complete for target node 0x%04X, power datapoint DP %d; "
+                "no key material was logged",
+                target_node_id,
+                dp_id,
+            )
 
     def on_frame(self, frame: P2Frame, address: str) -> None:
         """Update assumed state from a decrypted phone or lamp frame."""
@@ -304,6 +356,14 @@ class TuyaBeaconBridge:
             if frame.destination_id != self._target_node_id or frame.subcommand != 0x05:
                 return
             datapoints = decode_datapoints(frame.payload)
+            if self.config.device_profile != DEFAULT_PROFILE and datapoints:
+                _LOGGER.info(
+                    "Phone frame: %s",
+                    ", ".join(
+                        f"dp{dp_id} type={_DP_TYPE_NAMES.get(kind, kind)} value={raw.hex()}"
+                        for dp_id, (kind, raw) in datapoints.items()
+                    ),
+                )
             light = dict(self._state["light"])
             if 1 in datapoints and datapoints[1][0] == 1 and datapoints[1][1]:
                 light["on"] = bool(datapoints[1][1][0])
@@ -361,6 +421,9 @@ class TuyaBeaconBridge:
                     ],
                 },
                 "light": dict(self._state["light"]),
+                "profile": self.config.device_profile,
+                "power_dp": self._power_dp,
+                "datapoints": dict(self._state.get("datapoints", {})),
             }
 
     def capabilities(self) -> dict[str, Any]:
@@ -412,6 +475,8 @@ class TuyaBeaconBridge:
         """Apply one Home Assistant light command."""
         with self._command_lock:
             self._ensure_ready()
+            if self.config.device_profile != DEFAULT_PROFILE:
+                raise ValueError("this device profile is controlled through datapoints")
             desired = str(payload.get("state", "on")).lower()
             if desired not in ("on", "off"):
                 raise ValueError("state must be 'on' or 'off'")
@@ -455,3 +520,45 @@ class TuyaBeaconBridge:
                 self._save_state_locked()
                 light = dict(self._state["light"])
             return {"ok": True, "assumed_state": True, "sequences": sequences, "light": light}
+
+    def set_datapoints(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Write profile datapoints, one P2 frame per 16-byte plaintext."""
+        with self._command_lock:
+            self._ensure_ready()
+            profile = get_profile(self.config.device_profile)
+            with self._lock:
+                power_dp = self._power_dp
+            if power_dp is not None and "switch_led" in profile:
+                profile = {
+                    **profile,
+                    "switch_led": dataclasses.replace(profile["switch_led"], dp_id=power_dp),
+                }
+            values = payload.get("datapoints")
+            if not profile:
+                raise ValueError("this device profile has no generic datapoints")
+            if not isinstance(values, dict) or not values:
+                raise ValueError("datapoints must be a non-empty object")
+            unknown = sorted(str(code) for code in values if code not in profile)
+            if unknown:
+                raise ValueError(f"unknown datapoints: {', '.join(unknown)}")
+            normalized = {code: profile[code].normalize(value) for code, value in values.items()}
+            encoded = [profile[code].encode(value) for code, value in normalized.items()]
+            codes = iter(normalized)
+            sequences: list[int] = []
+            # The phone sends exactly one datapoint per frame, so do the same.
+            for group in ([item] for item in encoded):
+                sequences.append(self._emit_datapoint(b"".join(group)))
+                with self._lock:
+                    stored = self._state.setdefault("datapoints", {})
+                    for _ in group:
+                        code = next(codes)
+                        stored[code] = normalized[code]
+                    self._save_state_locked()
+            with self._lock:
+                datapoints = dict(self._state["datapoints"])
+            return {
+                "ok": True,
+                "assumed_state": True,
+                "sequences": sequences,
+                "datapoints": datapoints,
+            }

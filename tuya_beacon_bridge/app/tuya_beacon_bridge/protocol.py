@@ -250,6 +250,56 @@ def dp_colour(hue: int, saturation: int, value: int) -> bytes:
     return bytes((0x0B, 0x04, hue >> 8, hue & 0xFF, saturation, value))
 
 
+def _dp_header(dp_id: int, dp_type: int, length: int) -> bytes:
+    if not 1 <= dp_id <= 0xFF:
+        raise ProtocolError("datapoint ID must be between 1 and 255")
+    return bytes((dp_id, (dp_type << 4) | length))
+
+
+def dp_hsv_raw(dp_id: int, hue: int, saturation: int, value: int) -> bytes:
+    """Raw colour datapoint: three big-endian 16-bit numbers (H 0..360, S/V 0..1000)."""
+    if not 0 <= hue <= 360:
+        raise ProtocolError("hue must be between 0 and 360")
+    if not 0 <= saturation <= 1000 or not 0 <= value <= 1000:
+        raise ProtocolError("saturation and value must be between 0 and 1000")
+    body = b"".join(number.to_bytes(2, "big") for number in (hue, saturation, value))
+    return _dp_header(dp_id, 0, len(body)) + body
+
+
+def dp_bool(dp_id: int, on: bool) -> bytes:
+    """Boolean datapoint (Tuya type 1, one byte)."""
+    return _dp_header(dp_id, 1, 1) + bytes((int(bool(on)),))
+
+
+def dp_value(dp_id: int, value: int) -> bytes:
+    """Integer datapoint (Tuya type 2, four bytes big-endian)."""
+    if not 0 <= value <= 0xFFFFFFFF:
+        raise ProtocolError("value datapoint must fit in an unsigned 32-bit integer")
+    return _dp_header(dp_id, 2, 4) + value.to_bytes(4, "big")
+
+
+def dp_enum(dp_id: int, index: int) -> bytes:
+    """Enum datapoint (Tuya type 4, one byte holding the option index)."""
+    if not 0 <= index <= 0xFF:
+        raise ProtocolError("enum datapoint index must fit in one byte")
+    return _dp_header(dp_id, 4, 1) + bytes((index,))
+
+
+def split_datapoints(datapoints: list[bytes]) -> list[list[bytes]]:
+    """Group encoded datapoints so each group fits one 16-byte P2 plaintext."""
+    groups: list[list[bytes]] = []
+    used = 0
+    for item in datapoints:
+        if not 1 <= len(item) <= BLOCK_LENGTH:
+            raise ProtocolError("encoded datapoint does not fit in one P2 payload")
+        if not groups or used + len(item) > BLOCK_LENGTH:
+            groups.append([])
+            used = 0
+        groups[-1].append(item)
+        used += len(item)
+    return groups
+
+
 def decode_datapoints(payload: bytes) -> dict[int, tuple[int, bytes]]:
     """Decode compact P2 datapoints until zero padding begins."""
     result: dict[int, tuple[int, bytes]] = {}

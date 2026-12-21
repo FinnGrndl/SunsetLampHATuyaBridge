@@ -87,6 +87,8 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             body = self._body()
             if self.path == "/v1/command":
                 result = self.server.bridge.command(body)
+            elif self.path == "/v1/datapoints":
+                result = self.server.bridge.set_datapoints(body)
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
                 return

@@ -47,6 +47,13 @@ API token:  the exact token configured above
 
 ## Options
 
+- `device_profile`: datapoint map of the device. `lamp` (default) is the
+  original verified lamp. `fanlight` selects the ceiling fan light profile
+  described in the repository README (tested on one device). With `fanlight`, automatic OFF/ON training accepts any boolean
+  datapoint as the power command and remembers which one it was (`power_dp`
+  in the status); the optional capture fields still expect datapoint 1. The
+  log shows decoded phone frames (`Phone frame: dp.. type=.. value=..`) to
+  help find the device's datapoint ids.
 - `source_id`: hexadecimal two-byte controller node ID. Change it if another
   controller on the same Beacon mesh already uses `7FFE`.
 - `controller_index`: Bluetooth controller number (`0` means `hci0`).

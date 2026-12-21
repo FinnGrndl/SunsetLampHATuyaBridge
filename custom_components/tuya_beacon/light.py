@@ -6,6 +6,8 @@ from typing import Any, ClassVar
 
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_HS_COLOR,
     ATTR_RGB_COLOR,
     ColorMode,
     LightEntity,
@@ -15,7 +17,17 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import TuyaBeaconConfigEntry
-from .const import DOMAIN
+from .const import DOMAIN, PROFILE_FANLIGHT
+from .entity import TuyaBeaconFanlightEntity
+from .fanlight import (
+    MAX_KELVIN,
+    MIN_KELVIN,
+    dp_to_brightness,
+    dp_to_kelvin,
+    light_colour_datapoints,
+    light_on_datapoints,
+    mirror_hue,
+)
 
 
 async def async_setup_entry(
@@ -23,7 +35,10 @@ async def async_setup_entry(
     entry: TuyaBeaconConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    async_add_entities([TuyaBeaconLight(entry)])
+    if entry.runtime_data.coordinator.data.get("profile") == PROFILE_FANLIGHT:
+        async_add_entities([TuyaBeaconFanLight(entry)])
+    else:
+        async_add_entities([TuyaBeaconLight(entry)])
 
 
 class TuyaBeaconLight(CoordinatorEntity, LightEntity):
@@ -96,3 +111,65 @@ class TuyaBeaconLight(CoordinatorEntity, LightEntity):
         if isinstance(sequences, list) and sequences:
             data["command_counter"] = sequences[-1]
         self.coordinator.async_set_updated_data(data)
+
+
+class TuyaBeaconFanLight(TuyaBeaconFanlightEntity, LightEntity):
+    """White light (brightness and colour temperature) of a fan light."""
+
+    _attr_name = "Light"
+    _attr_supported_color_modes: ClassVar[set[ColorMode]] = {ColorMode.COLOR_TEMP, ColorMode.HS}
+    _attr_min_color_temp_kelvin = MIN_KELVIN
+    _attr_max_color_temp_kelvin = MAX_KELVIN
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.datapoints.get("switch_led"))
+
+    @property
+    def color_mode(self) -> ColorMode:
+        return ColorMode.HS if self.datapoints.get("work_mode") == "colour" else ColorMode.COLOR_TEMP
+
+    @property
+    def hs_color(self) -> tuple[float, float] | None:
+        value = self.datapoints.get("colour_data")
+        if self.color_mode is ColorMode.HS and isinstance(value, list) and len(value) == 3:
+            return (float(mirror_hue(value[0])), value[1] / 10)
+        return None
+
+    @property
+    def brightness(self) -> int | None:
+        if self.color_mode is ColorMode.HS:
+            value = self.datapoints.get("colour_data")
+            return dp_to_brightness(value[2]) if isinstance(value, list) and len(value) == 3 else None
+        value = self.datapoints.get("bright_value")
+        return dp_to_brightness(value) if isinstance(value, int) else None
+
+    @property
+    def color_temp_kelvin(self) -> int | None:
+        value = self.datapoints.get("temp_value")
+        return dp_to_kelvin(value) if isinstance(value, int) else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        hs_color = kwargs.get(ATTR_HS_COLOR)
+        if kwargs.get(ATTR_COLOR_TEMP_KELVIN) is None and (
+            hs_color is not None
+            or (self.color_mode is ColorMode.HS and kwargs.get(ATTR_BRIGHTNESS) is not None)
+        ):
+            current = self.hs_color or (0.0, 100.0)
+            hue, saturation = hs_color if hs_color is not None else current
+            await self._write(
+                light_colour_datapoints(
+                    self.datapoints, hue, saturation, kwargs.get(ATTR_BRIGHTNESS)
+                )
+            )
+            return
+        await self._write(
+            light_on_datapoints(
+                self.datapoints,
+                kwargs.get(ATTR_BRIGHTNESS),
+                kwargs.get(ATTR_COLOR_TEMP_KELVIN),
+            )
+        )
+
+    async def async_turn_off(self, **_kwargs: Any) -> None:
+        await self._write({"switch_led": False})

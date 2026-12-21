@@ -5,6 +5,9 @@ configuration:
   local_key:
     name: Tuya Local Key
     description: Current 16-character key for the lamp. Keep this secret.
+  device_profile:
+    name: Device profile
+    description: Datapoint map of the device. "lamp" is the original verified lamp; "fanlight" is a ceiling fan light profile (tested on one device).
   api_token:
     name: Bridge API token
     description: Random secret of at least 24 characters, also used by the integration.
