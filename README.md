@@ -76,6 +76,45 @@ HACS installs only the custom integration. The bridge app is installed
 separately because it needs controlled access to the host Bluetooth Management
 socket.
 
+## Fan-light profile
+
+Set `device_profile: fanlight` in the bridge app to control a Tuya ceiling fan
+light (category `fsd`) instead of the sunset lamp. The default
+`device_profile: lamp` keeps the original behaviour. Tested on one device
+(`QC1065_P35_CHGM3_FANLIGHT5_DREAM`); other models may use different
+datapoint ids.
+
+With this profile the automatic OFF/ON training tries every boolean datapoint
+id as the power command and stores the one it finds (`power_dp` in the bridge
+status). Decoded phone frames are logged as `Phone frame: dpN type=... value=...`
+to help discover the datapoints of other models.
+
+| DP | Code | Type | Range / options |
+|---:|---|---|---|
+| 20 (learned, 119 on the tested device) | `switch_led` | bool | light on/off |
+| 21 | `work_mode` | enum | `white`, `colour`, `scene`, `music` |
+| 22 | `bright_value` | value | 10..1000 |
+| 23 | `temp_value` | value | 0 (warm) .. 1000 (cold) |
+| 60 | `fan_switch` | bool | fan on/off |
+| 61 | `fan_mode` | enum | `fresh`, `nature` |
+| 62 | `fan_speed` | value | 1..100 |
+| 63 | `fan_direction` | enum | `forward`, `reverse` |
+| 66 | `fan_beep` | bool | beep on fan commands |
+| 104 | `colour_data` | raw | hue 0..360, saturation 0..1000, value 0..1000 |
+
+The integration creates a light (brightness, colour temperature, colour), a
+fan (on/off, speed, direction, presets `fresh`/`nature`) and a `Fan beep`
+switch. State is optimistic. Datapoints use Tuya's compact encoding (id byte,
+descriptor byte with the type in the high nibble and the length in the low
+nibble, payload); one frame is sent per datapoint. The bridge exposes this as
+`POST /v1/datapoints` with `{"datapoints": {"fan_speed": 40}}` (bearer token,
+loopback by default).
+
+Verified on the tested device: power, brightness, colour temperature, colour,
+fan on/off, speed, direction, preset mode and beep. The tested lamp has its
+green and blue channels swapped, so the integration mirrors the hue
+(`360 - hue`); other models may not need that.
+
 ## Responsiveness
 
 Version 0.3 sends power and colour/brightness as one P2 advertisement instead
@@ -114,7 +153,7 @@ See [SECURITY.md](SECURITY.md) for reporting issues and
 - One bridge app instance controls one lamp.
 - Only the verified Tuya P2/Beacon wire format is supported; similarly named
   Tuya BLE products can use entirely different protocols.
-- Power, RGB, and brightness are implemented. Scenes, music mode, timers, and
+- Lamp profile: power, RGB, and brightness are implemented. Scenes, music mode, timers, and
   colour temperature are not.
 - Home Assistant Container/Core without Supervisor Apps is not supported by
   this host-Bluetooth bridge.

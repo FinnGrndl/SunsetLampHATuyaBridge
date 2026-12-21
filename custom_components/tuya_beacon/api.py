@@ -46,3 +46,5 @@ class TuyaBeaconAPI:
     async def command(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._request("POST", "/v1/command", payload)
 
+    async def set_datapoints(self, datapoints: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", "/v1/datapoints", {"datapoints": datapoints})

@@ -5,6 +5,9 @@ configuration:
   local_key:
     name: Tuya Local Key
     description: Aktueller 16-stelliger Schlüssel der Lampe. Geheim halten.
+  device_profile:
+    name: Geräteprofil
+    description: Datenpunkt-Zuordnung. "lamp" ist die ursprünglich verifizierte Lampe; "fanlight" ist ein Deckenventilator-Leuchten-Profil (an einem Gerät getestet).
   api_token:
     name: Bridge-API-Token
     description: Zufälliges Geheimnis mit mindestens 24 Zeichen; auch in der Integration eintragen.

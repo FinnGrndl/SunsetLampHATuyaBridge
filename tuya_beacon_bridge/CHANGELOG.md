@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Add `device_profile` (`lamp` default, `fanlight`).
+- With `fanlight`, automatic OFF/ON training tries every boolean datapoint id
+  (1-255) as the power command, stores the learned `power_dp` next to the
+  beacon key and node ID, and logs decoded phone frames (datapoint id, type,
+  value) to help discover a device's datapoints. The `lamp` profile is
+  unchanged.
+- Encode bool, value, enum and raw-colour datapoints and send one P2 frame
+  per datapoint, as the phone app does.
+- Add the token-authenticated `POST /v1/datapoints` endpoint; report
+  `profile`, `power_dp` and `datapoints` in the bridge status.
+
 ## 0.3.2
 
 - Add `tx_power_dbm` to request a per-advertisement transmit power (default
